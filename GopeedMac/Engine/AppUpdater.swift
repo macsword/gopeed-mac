@@ -197,26 +197,111 @@ final class AppUpdater: NSObject, ObservableObject, URLSessionDownloadDelegate {
                 ? currentAppURL.path
                 : "/Applications/GDM.app"
 
-            let pid = ProcessInfo.processInfo.processIdentifier
-            let relaunchScript = """
-            while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
-            rm -rf "\(targetPath)"
-            /usr/bin/ditto "\(appURL.path)" "\(targetPath)"
-            /usr/bin/touch "\(targetPath)"
-            open "\(targetPath)"
-            rm -rf "\(tempDir.path)" "\(downloadedZip.path)"
-            """
+            // The helper waits on our pid. NSApp.terminate can stall while this
+            // sheet is up or the embedded engine is still running, which left
+            // the helper spinning at 100%. Detach it first, then force-exit.
+            try launchRelaunchHelper(
+                pid: ProcessInfo.processInfo.processIdentifier,
+                appSource: appURL,
+                destination: targetPath,
+                tempDir: tempDir,
+                zip: downloadedZip
+            )
 
-            let relaunchProcess = Process()
-            relaunchProcess.executableURL = URL(fileURLWithPath: "/bin/sh")
-            relaunchProcess.arguments = ["-c", relaunchScript]
-            try relaunchProcess.run()
-
+            showUpdateSheet = false
+            GopeedEngine.shared.stop()
             NSApp.terminate(nil)
+            exit(0)
         } catch {
             isDownloading = false
             errorMessage = error.localizedDescription
             statusMessage = nil
+        }
+    }
+
+    private func launchRelaunchHelper(
+        pid: Int32,
+        appSource: URL,
+        destination: String,
+        tempDir: URL,
+        zip: URL
+    ) throws {
+        let scriptURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("GDMUpdate-\(UUID().uuidString).sh")
+        let script = """
+        #!/bin/bash
+        set -u
+        pid="$1"
+        src="$2"
+        dest="$3"
+        temp_dir="$4"
+        zip_path="$5"
+        script_path="$6"
+        log="${TMPDIR:-/tmp}/GDMUpdate.log"
+        log() { echo "$(date '+%H:%M:%S') $*" >> "$log"; }
+
+        log "helper start pid=$pid dest=$dest"
+        i=0
+        while kill -0 "$pid" 2>/dev/null; do
+          i=$((i + 1))
+          if [ "$i" -eq 20 ]; then
+            log "still alive after 4s, sending TERM"
+            kill -TERM "$pid" 2>/dev/null || true
+          fi
+          if [ "$i" -ge 40 ]; then
+            log "still alive after 8s, sending KILL"
+            kill -KILL "$pid" 2>/dev/null || true
+            sleep 0.3
+            break
+          fi
+          sleep 0.2
+        done
+
+        if kill -0 "$pid" 2>/dev/null; then
+          log "process $pid still running, aborting replace"
+          exit 1
+        fi
+
+        log "replacing $dest"
+        rm -rf "$dest"
+        /usr/bin/ditto "$src" "$dest"
+        status=$?
+        /usr/bin/touch "$dest"
+        log "ditto status=$status"
+        open "$dest"
+        rm -rf "$temp_dir" "$zip_path" "$script_path"
+        log "relaunch done"
+        """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+        func shellQuote(_ value: String) -> String {
+            "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
+        let command = [
+            scriptURL.path,
+            String(pid),
+            appSource.path,
+            destination,
+            tempDir.path,
+            zip.path,
+            scriptURL.path,
+        ].map(shellQuote).joined(separator: " ")
+
+        let launcher = Process()
+        launcher.executableURL = URL(fileURLWithPath: "/bin/bash")
+        launcher.arguments = ["-c", "nohup /bin/bash \(command) >/dev/null 2>&1 &"]
+        launcher.standardInput = FileHandle.nullDevice
+        launcher.standardOutput = FileHandle.nullDevice
+        launcher.standardError = FileHandle.nullDevice
+        try launcher.run()
+        launcher.waitUntilExit()
+        guard launcher.terminationStatus == 0 else {
+            throw NSError(
+                domain: "GDMUpdate",
+                code: 3,
+                userInfo: [NSLocalizedDescriptionKey: "Failed to start the relaunch helper."]
+            )
         }
     }
 

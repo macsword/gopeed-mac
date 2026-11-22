@@ -30,5 +30,5 @@ SIZE=$(du -h "$DIST/GDM.zip" | cut -f1)
 echo "✅ Packaged: $DIST/GDM.zip ($SIZE)"
 echo ""
 echo "To publish a release on GitHub:"
-echo "  gh release create v0.2.0 dist/GDM.zip --title \"v0.2.0\" --generate-notes"
+echo "  gh release create v0.2.1 dist/GDM.zip --title \"v0.2.1\" --generate-notes"
 echo "Or upload dist/GDM.zip at: https://github.com/macsword/gopeed-mac/releases/new"

@@ -88,13 +88,20 @@ struct UpdateView: View {
                                 .font(.system(size: 12))
                                 .foregroundStyle(Theme.secondary)
                             Spacer()
-                            Text("\(Int((updater.downloadProgress * 100).rounded()))%")
-                                .font(.system(size: 12, weight: .semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(.white)
+                            if updater.downloadProgress < 1 {
+                                Text("\(Int((updater.downloadProgress * 100).rounded()))%")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.white)
+                            }
                         }
-                        ProgressView(value: updater.downloadProgress, total: 1.0)
-                            .tint(Theme.accent)
+                        if updater.downloadProgress < 1 {
+                            ProgressView(value: updater.downloadProgress, total: 1.0)
+                                .tint(Theme.accent)
+                        } else {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
                     }
                 }
 

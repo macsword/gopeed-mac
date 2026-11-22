@@ -6,6 +6,8 @@ struct ContentView: View {
     @ObservedObject private var updater = AppUpdater.shared
     @Namespace private var glassSpace
     @State private var dropTargeted = false
+    @State private var typeMenuOpen = false
+    @State private var railDismissTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
@@ -31,7 +33,10 @@ struct ContentView: View {
                     .onChange(of: compact) { _, value in
                         withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
                             store.compactLayout = value
-                            if !value { store.compactInspectorShown = false }
+                            if !value {
+                                store.compactInspectorShown = false
+                                typeMenuOpen = false
+                            }
                         }
                     }
                 }
@@ -41,7 +46,9 @@ struct ContentView: View {
         .background(.clear)
         .containerBackground(.clear, for: .window)
         .onExitCommand {
-            if store.selectionState.isMultiple {
+            if typeMenuOpen {
+                typeMenuOpen = false
+            } else if store.selectionState.isMultiple {
                 store.collapseSelection()
             }
         }
@@ -86,6 +93,43 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .gdmDroppedLinks)) { note in
             guard let links = note.object as? [String] else { return }
             Task { await store.addLinks(links) }
+        }
+        .overlayPreferenceValue(TypeMenuAnchorKey.self) { anchor in
+            GeometryReader { proxy in
+                if typeMenuOpen, store.compactLayout, let anchor {
+                    let frame = proxy[anchor]
+                    let halfRail = TypeRailMetrics.height / 2
+                    let topSafeMargin: CGFloat = 8
+                    let rawCenterY = typeRailCenterY(buttonMidY: frame.midY)
+                    // Clamp so the rail never gets clipped at the top of the window
+                    let centerY = max(rawCenterY, halfRail + topSafeMargin)
+                    ZStack {
+                        Color.black.opacity(0.001)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                                    typeMenuOpen = false
+                                }
+                            }
+                        TypeFilterRail(selection: $store.typeFilter)
+                            .position(x: frame.midX, y: centerY)
+                            .transition(.scale(scale: 0.86).combined(with: .opacity))
+                            .onChange(of: store.typeFilter) { _, _ in
+                                // Cancel any pending dismiss and schedule a new 1-second one
+                                railDismissTask?.cancel()
+                                railDismissTask = Task {
+                                    try? await Task.sleep(for: .seconds(1))
+                                    guard !Task.isCancelled else { return }
+                                    await MainActor.run {
+                                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                                            typeMenuOpen = false
+                                        }
+                                    }
+                                }
+                            }
+                    }
+                }
+            }
         }
         .overlay {
             if dropTargeted {
@@ -167,13 +211,20 @@ struct ContentView: View {
         }
     }
 
+    /// Keeps the selected row on the toolbar button. The capsule slides up or down around it.
+    private func typeRailCenterY(buttonMidY: CGFloat) -> CGFloat {
+        let index = FileKind.Category.allCases.firstIndex(of: store.typeFilter) ?? 0
+        let selectedY = TypeRailMetrics.selectedCenterY(index: index)
+        return buttonMidY - selectedY + TypeRailMetrics.height / 2
+    }
+
     private var toolbar: some View {
         HStack(spacing: 8) {
             Color.clear.frame(width: 68, height: 12)
 
             if store.compactLayout {
                 FluidTabBar(selection: $store.filter, compact: true)
-                TypeTabBar(selection: $store.typeFilter, compact: true)
+                TypeTabBar(selection: $store.typeFilter, compact: true, menuOpen: $typeMenuOpen)
                 SearchBar(text: $store.search)
                     .id("gdm.search")
                 sortMenu
