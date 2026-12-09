@@ -384,6 +384,10 @@ struct InspectorPane: View {
                 inspectorAction("Pause", symbol: "pause.fill", kind: .prominent) {
                     Task { await store.pause(task) }
                 }
+            } else if task.status == .done {
+                inspectorAction("Open", symbol: "arrow.up.forward", kind: .prominent) {
+                    store.openFile(task)
+                }
             } else {
                 inspectorAction("Resume", symbol: "play.fill", kind: .prominent) {
                     Task { await store.resume(task) }

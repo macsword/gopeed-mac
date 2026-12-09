@@ -48,6 +48,13 @@ struct DownloadTask: Identifiable, Decodable, Hashable {
     }
 
     var displayName: String {
+        if let relocated = relocatedFileURL {
+            return relocated.lastPathComponent
+        }
+        return storedDisplayName
+    }
+
+    private var storedDisplayName: String {
         if let name, !name.isEmpty { return name }
         if let url = meta?.req?.url, let last = URL(string: url)?.lastPathComponent, !last.isEmpty {
             return last
@@ -85,8 +92,14 @@ struct DownloadTask: Identifiable, Decodable, Hashable {
     }
 
     var fileURL: URL? {
+        if let relocated = relocatedFileURL { return relocated }
         guard let path = meta?.opts?.path else { return nil }
-        return URL(fileURLWithPath: path).appendingPathComponent(displayName)
+        return URL(fileURLWithPath: path).appendingPathComponent(storedDisplayName)
+    }
+
+    private var relocatedFileURL: URL? {
+        guard let path = RelocatedFiles.path(for: id) else { return nil }
+        return URL(fileURLWithPath: path)
     }
 
     var connections: Int {
@@ -99,6 +112,42 @@ struct DownloadTask: Identifiable, Decodable, Hashable {
 
     var canResume: Bool {
         status == .pause || status == .error
+    }
+}
+
+/// Paths of completed downloads the user dragged out of the app.
+/// The engine keeps the original folder, so Open and Reveal read this overlay.
+enum RelocatedFiles {
+    private static let key = "gdm.relocatedFiles"
+    private static var paths: [String: String] = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+
+    static func path(for id: String) -> String? {
+        guard let path = paths[id] else { return nil }
+        if FileManager.default.fileExists(atPath: path) { return path }
+        paths.removeValue(forKey: id)
+        persist()
+        return nil
+    }
+
+    static func set(id: String, path: String) {
+        paths[id] = path
+        persist()
+    }
+
+    static func remove(id: String) {
+        guard paths.removeValue(forKey: id) != nil else { return }
+        persist()
+    }
+
+    static func prune(keeping ids: Set<String>) {
+        let stale = paths.keys.filter { !ids.contains($0) }
+        guard !stale.isEmpty else { return }
+        for id in stale { paths.removeValue(forKey: id) }
+        persist()
+    }
+
+    private static func persist() {
+        UserDefaults.standard.set(paths, forKey: key)
     }
 }
 

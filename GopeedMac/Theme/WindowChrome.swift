@@ -198,8 +198,11 @@ final class DropRootView: NSView {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        NotificationCenter.default.post(name: .gdmDropTargeted, object: true)
-        return DropDispatch.operation(for: sender)
+        let operation = DropDispatch.operation(for: sender)
+        if operation != [] {
+            NotificationCenter.default.post(name: .gdmDropTargeted, object: true)
+        }
+        return operation
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -227,6 +230,11 @@ final class DropRootView: NSView {
     }
 }
 
+extension NSPasteboard.PasteboardType {
+    /// Marks a drag that started from a completed download in this app.
+    static let gdmFileMove = NSPasteboard.PasteboardType("com.macsword.gopeedmac.file-move")
+}
+
 private enum DropDispatch {
     static let types: [NSPasteboard.PasteboardType] = [
         .URL,
@@ -242,6 +250,10 @@ private enum DropDispatch {
         NSPasteboard.PasteboardType("Apple URL pasteboard type"),
         NSPasteboard.PasteboardType("text/uri-list")
     ]
+
+    static func isOwnFileMove(_ pasteboard: NSPasteboard) -> Bool {
+        pasteboard.types?.contains(.gdmFileMove) == true
+    }
 
     static var isLiveDrag: Bool {
         let pasteboard = NSPasteboard(name: .drag)
@@ -260,11 +272,13 @@ private enum DropDispatch {
     }
 
     static func operation(for sender: NSDraggingInfo) -> NSDragOperation {
-        sender.draggingSourceOperationMask.contains(.copy) ? .copy : .generic
+        if isOwnFileMove(sender.draggingPasteboard) { return [] }
+        return sender.draggingSourceOperationMask.contains(.copy) ? .copy : .generic
     }
 
     static func perform(_ sender: NSDraggingInfo) -> Bool {
         NotificationCenter.default.post(name: .gdmDropTargeted, object: false)
+        if isOwnFileMove(sender.draggingPasteboard) { return false }
         let links = DownloadLinkParser.links(from: sender.draggingPasteboard)
         guard !links.isEmpty else { return false }
         NotificationCenter.default.post(name: .gdmDroppedLinks, object: links)

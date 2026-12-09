@@ -177,9 +177,14 @@ struct DownloadListPane: View {
                 },
                 onPause: { Task { await store.pause(task) } },
                 onResume: { Task { await store.resume(task) } },
+                onOpen: { store.openFile(task) },
                 onReveal: { store.reveal(task) },
                 onRemove: { Task { await store.delete(task, removeFiles: false) } },
-                onDelete: { Task { await store.delete(task, removeFiles: true) } }
+                onDelete: { Task { await store.delete(task, removeFiles: true) } },
+                dragFileURL: task.status == .done ? task.fileURL.flatMap { url in
+                    FileManager.default.fileExists(atPath: url.path) ? url : nil
+                } : nil,
+                onFileMoved: { store.noteFileMoved(id: task.id, to: $0) }
             )
             .equatable()
             .focusable(false)
@@ -199,6 +204,13 @@ struct DownloadListPane: View {
         if targets.contains(where: \.canResume) {
             Button(plural ? "Resume Selected" : "Resume") {
                 Task { await store.resume(tasks: targets) }
+            }
+        }
+        if targets.contains(where: { $0.status == .done }) {
+            Button(plural ? "Open Selected" : "Open") {
+                for task in targets where task.status == .done {
+                    store.openFile(task)
+                }
             }
         }
         Button(plural ? "Reveal Selected in Finder" : "Reveal in Finder") {

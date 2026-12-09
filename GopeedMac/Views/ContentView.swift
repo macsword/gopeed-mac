@@ -7,7 +7,11 @@ struct ContentView: View {
     @Namespace private var glassSpace
     @State private var dropTargeted = false
     @State private var typeMenuOpen = false
-    @State private var railDismissTask: Task<Void, Never>?
+    @State private var railDismissing = false
+    @State private var dismissTargetCategory: FileKind.Category?
+    @State private var fluidMenuOpen = false
+    @State private var fluidDismissing = false
+    @State private var fluidDismissTarget: SidebarFilter?
 
     var body: some View {
         ZStack {
@@ -36,6 +40,7 @@ struct ContentView: View {
                             if !value {
                                 store.compactInspectorShown = false
                                 typeMenuOpen = false
+                                fluidMenuOpen = false
                             }
                         }
                     }
@@ -46,7 +51,9 @@ struct ContentView: View {
         .background(.clear)
         .containerBackground(.clear, for: .window)
         .onExitCommand {
-            if typeMenuOpen {
+            if fluidMenuOpen {
+                fluidMenuOpen = false
+            } else if typeMenuOpen {
                 typeMenuOpen = false
             } else if store.selectionState.isMultiple {
                 store.collapseSelection()
@@ -99,34 +106,67 @@ struct ContentView: View {
                 if typeMenuOpen, store.compactLayout, let anchor {
                     let frame = proxy[anchor]
                     let halfRail = TypeRailMetrics.height / 2
-                    let topSafeMargin: CGFloat = 8
-                    let rawCenterY = typeRailCenterY(buttonMidY: frame.midY)
-                    // Clamp so the rail never gets clipped at the top of the window
-                    let centerY = max(rawCenterY, halfRail + topSafeMargin)
+                    // Open: top of rail aligns with top of button (rail covers button and extends downward)
+                    let topY = max(8, frame.minY)
+                    let centerYOpen = topY + halfRail
+                    // Dismiss target: slide rail until selected item centers on button
+                    let targetCategory = dismissTargetCategory ?? store.typeFilter
+                    let centerYSel = typeRailCenterY(buttonMidY: frame.midY, for: targetCategory)
+                    let centerY = railDismissing ? centerYSel : centerYOpen
                     ZStack {
                         Color.black.opacity(0.001)
                             .contentShape(Rectangle())
                             .onTapGesture {
-                                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
                                     typeMenuOpen = false
                                 }
                             }
-                        TypeFilterRail(selection: $store.typeFilter)
-                            .position(x: frame.midX, y: centerY)
-                            .transition(.scale(scale: 0.86).combined(with: .opacity))
-                            .onChange(of: store.typeFilter) { _, _ in
-                                // Cancel any pending dismiss and schedule a new 1-second one
-                                railDismissTask?.cancel()
-                                railDismissTask = Task {
-                                    try? await Task.sleep(for: .seconds(1))
-                                    guard !Task.isCancelled else { return }
-                                    await MainActor.run {
-                                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                                            typeMenuOpen = false
-                                        }
-                                    }
+                        TypeFilterRail(selection: $store.typeFilter) { category in
+                            dismissRail(target: category)
+                        }
+                        .position(x: frame.midX, y: centerY)
+                        .opacity(railDismissing ? 0 : 1)
+                        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: railDismissing)
+                        .allowsHitTesting(!railDismissing)
+                        .transition(.scale(scale: 0.88, anchor: .top).combined(with: .opacity))
+                        .onChange(of: store.typeFilter) { _, newCategory in
+                            dismissRail(target: newCategory)
+                        }
+                    }
+                }
+            }
+        }
+        .overlayPreferenceValue(FluidMenuAnchorKey.self) { anchor in
+            GeometryReader { proxy in
+                if fluidMenuOpen, store.compactLayout, let anchor {
+                    let frame = proxy[anchor]
+                    let halfRail = FluidRailMetrics.height / 2
+                    // Open: top of rail aligns with top of button (rail covers button and extends downward)
+                    let topY = max(8, frame.minY)
+                    let centerYOpen = topY + halfRail
+                    // Dismiss target: slide rail until selected item centers on button
+                    let targetFilter = fluidDismissTarget ?? store.filter
+                    let centerYSel = fluidRailCenterY(buttonMidY: frame.midY, for: targetFilter)
+                    let centerY = fluidDismissing ? centerYSel : centerYOpen
+                    ZStack {
+                        Color.black.opacity(0.001)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                                    fluidMenuOpen = false
                                 }
                             }
+                        FluidFilterRail(selection: $store.filter) { filter in
+                            dismissFluidRail(target: filter)
+                        }
+                        .position(x: frame.midX, y: centerY)
+                        .opacity(fluidDismissing ? 0 : 1)
+                        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: fluidDismissing)
+                        .allowsHitTesting(!fluidDismissing)
+                        .transition(.scale(scale: 0.88, anchor: .top).combined(with: .opacity))
+                        .onChange(of: store.filter) { _, newFilter in
+                            dismissFluidRail(target: newFilter)
+                        }
                     }
                 }
             }
@@ -211,11 +251,48 @@ struct ContentView: View {
         }
     }
 
+    private func dismissRail(target category: FileKind.Category) {
+        guard !railDismissing else { return }
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            dismissTargetCategory = category
+            railDismissing = true
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                typeMenuOpen = false
+            }
+            railDismissing = false
+            dismissTargetCategory = nil
+        }
+    }
+
     /// Keeps the selected row on the toolbar button. The capsule slides up or down around it.
-    private func typeRailCenterY(buttonMidY: CGFloat) -> CGFloat {
-        let index = FileKind.Category.allCases.firstIndex(of: store.typeFilter) ?? 0
+    private func typeRailCenterY(buttonMidY: CGFloat, for category: FileKind.Category) -> CGFloat {
+        let index = FileKind.Category.allCases.firstIndex(of: category) ?? 0
         let selectedY = TypeRailMetrics.selectedCenterY(index: index)
         return buttonMidY - selectedY + TypeRailMetrics.height / 2
+    }
+
+    private func dismissFluidRail(target filter: SidebarFilter) {
+        guard !fluidDismissing else { return }
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            fluidDismissTarget = filter
+            fluidDismissing = true
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                fluidMenuOpen = false
+            }
+            fluidDismissing = false
+            fluidDismissTarget = nil
+        }
+    }
+
+    /// Keeps the selected row on the toolbar button. The capsule slides up or down around it.
+    private func fluidRailCenterY(buttonMidY: CGFloat, for filter: SidebarFilter) -> CGFloat {
+        let index = SidebarFilter.allCases.firstIndex(of: filter) ?? 0
+        let selectedY = FluidRailMetrics.selectedCenterY(index: index)
+        return buttonMidY - selectedY + FluidRailMetrics.height / 2
     }
 
     private var toolbar: some View {
@@ -223,8 +300,18 @@ struct ContentView: View {
             Color.clear.frame(width: 68, height: 12)
 
             if store.compactLayout {
-                FluidTabBar(selection: $store.filter, compact: true)
+                FluidTabBar(selection: $store.filter, compact: true, menuOpen: $fluidMenuOpen)
+                    .onChange(of: fluidMenuOpen) { _, isOpen in
+                        if isOpen && typeMenuOpen {
+                            typeMenuOpen = false
+                        }
+                    }
                 TypeTabBar(selection: $store.typeFilter, compact: true, menuOpen: $typeMenuOpen)
+                    .onChange(of: typeMenuOpen) { _, isOpen in
+                        if isOpen && fluidMenuOpen {
+                            fluidMenuOpen = false
+                        }
+                    }
                 SearchBar(text: $store.search)
                     .id("gdm.search")
                 sortMenu

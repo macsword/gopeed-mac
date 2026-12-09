@@ -114,6 +114,13 @@ enum TypeRailMetrics {
 /// wide as the selected circle, and that circle stays inside the capsule.
 struct TypeFilterRail: View {
     @Binding var selection: FileKind.Category
+    var onSelect: ((FileKind.Category) -> Void)? = nil
+    @Namespace private var railNamespace
+
+    init(selection: Binding<FileKind.Category>, onSelect: ((FileKind.Category) -> Void)? = nil) {
+        _selection = selection
+        self.onSelect = onSelect
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -138,15 +145,17 @@ struct TypeFilterRail: View {
     private func row(_ category: FileKind.Category) -> some View {
         let selected = selection == category
         return Button {
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                 selection = category
             }
+            onSelect?(category)
         } label: {
             ZStack {
                 if selected {
                     Circle()
                         .fill(category == .all ? Color.white : category.color)
                         .frame(width: TypeRailMetrics.selectedDiameter, height: TypeRailMetrics.selectedDiameter)
+                        .matchedGeometryEffect(id: "railSelectionCircle", in: railNamespace)
                 }
                 Image(systemName: category.symbol)
                     .resizable()

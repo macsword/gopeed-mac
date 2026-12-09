@@ -134,6 +134,7 @@ final class DownloadStore: ObservableObject {
         guard isEngineReady else { return }
         do {
             let list = try await client.listTasks()
+            RelocatedFiles.prune(keeping: Set(list.map(\.id)))
             notifyFinished(in: list)
             let snapshot = list.map(TaskSnapshot.init)
             if snapshot != lastSnapshot {
@@ -333,18 +334,46 @@ final class DownloadStore: ObservableObject {
     func delete(tasks: [DownloadTask], removeFiles: Bool) async {
         let ids = tasks.map(\.id)
         guard !ids.isEmpty else { return }
-        await run { try await client.delete(ids: ids, removeFiles: removeFiles) }
-        let gone = Set(ids)
-        selectionState.remove(gone)
-        if let openCardActions, gone.contains(openCardActions) {
-            self.openCardActions = nil
+        let relocated = removeFiles ? tasks.compactMap { task -> URL? in
+            guard let path = RelocatedFiles.path(for: task.id) else { return nil }
+            return URL(fileURLWithPath: path)
+        } : []
+        do {
+            try await client.delete(ids: ids, removeFiles: removeFiles)
+            if removeFiles {
+                for url in relocated where FileManager.default.fileExists(atPath: url.path) {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
+            for id in ids { RelocatedFiles.remove(id: id) }
+            let gone = Set(ids)
+            selectionState.remove(gone)
+            if let openCardActions, gone.contains(openCardActions) {
+                self.openCardActions = nil
+            }
+            reconcileSelection()
+            await refresh()
+        } catch {
+            engineError = error.localizedDescription
         }
-        reconcileSelection()
+    }
+
+    func noteFileMoved(id: String, to url: URL) {
+        RelocatedFiles.set(id: id, path: url.path)
+        tasks = tasks
     }
 
     func setConnections(_ value: Int, for task: DownloadTask) async {
         connectionsDraft = value
         await run { try await client.patchConnections(id: task.id, connections: value) }
+    }
+
+    func openFile(_ task: DownloadTask) {
+        if let file = task.fileURL, FileManager.default.fileExists(atPath: file.path) {
+            NSWorkspace.shared.open(file)
+        } else {
+            reveal(task)
+        }
     }
 
     func reveal(_ task: DownloadTask) {
